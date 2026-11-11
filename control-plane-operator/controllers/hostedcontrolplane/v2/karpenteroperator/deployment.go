@@ -11,6 +11,7 @@ import (
 	hyperkarpenterv1 "github.com/openshift/hypershift/api/karpenter/v1"
 	"github.com/openshift/hypershift/support/config"
 	component "github.com/openshift/hypershift/support/controlplane-component"
+	util "github.com/openshift/hypershift/support/imageregistry"
 	karpenterutil "github.com/openshift/hypershift/support/karpenter"
 	"github.com/openshift/hypershift/support/podspec"
 	"github.com/openshift/hypershift/support/proxy"
@@ -249,11 +250,11 @@ func (karp *KarpenterOperatorOptions) adaptStandaloneDeployment(cpContext compon
 		)
 	})
 
-	return karp.addStandaloneAdapterContainer(deployment)
+	return karp.addStandaloneAdapterContainer(deployment, hcp)
 }
 
 // addStandaloneAdapterContainer appends the HyperShift Karpenter adapter to the standalone Deployment.
-func (karp *KarpenterOperatorOptions) addStandaloneAdapterContainer(deployment *appsv1.Deployment) error {
+func (karp *KarpenterOperatorOptions) addStandaloneAdapterContainer(deployment *appsv1.Deployment, hcp *hyperv1.HostedControlPlane) error {
 	adapterEnv := []corev1.EnvVar{
 		{
 			Name: "NAMESPACE",
@@ -271,6 +272,20 @@ func (karp *KarpenterOperatorOptions) addStandaloneAdapterContainer(deployment *
 			Name:  "KUBE_FEATURE_WatchListClient",
 			Value: "false",
 		},
+	}
+	// The adapter reads release-component image metadata to generate ignition config.
+	// Mirrored environments can have no direct pull access to the source registry.
+	// Pass the same registry overrides as other CPO components to prevent 401 errors
+	// during metadata lookups (see ignitionserver/deployment.go).
+	if len(hcp.Spec.ImageContentSources) > 0 {
+		overrides := make(map[string][]string, len(hcp.Spec.ImageContentSources))
+		for _, ics := range hcp.Spec.ImageContentSources {
+			overrides[ics.Source] = ics.Mirrors
+		}
+		adapterEnv = append(adapterEnv, corev1.EnvVar{
+			Name:  "OPENSHIFT_IMG_OVERRIDES",
+			Value: util.ConvertOpenShiftImageRegistryOverridesToCommandLineFlag(overrides),
+		})
 	}
 	proxy.SetEnvVars(&adapterEnv)
 

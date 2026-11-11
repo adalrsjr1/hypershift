@@ -378,11 +378,12 @@ func TestAddStandaloneAdapterContainer(t *testing.T) {
 		ControlPlaneOperatorImage: "quay.io/hypershift/cpo:latest",
 		IgnitionEndpoint:          "https://ignition.example.com",
 	}
-	err = opts.addStandaloneAdapterContainer(deploymentObj)
+	err = opts.addStandaloneAdapterContainer(deploymentObj, &hyperv1.HostedControlPlane{})
 	g.Expect(err).ToNot(HaveOccurred())
 
 	adapter := podspec.FindContainer("karpenter-adapter", deploymentObj.Spec.Template.Spec.Containers)
 	g.Expect(adapter).ToNot(BeNil())
+	g.Expect(adapter.Env).ToNot(ContainElement(HaveField("Name", "OPENSHIFT_IMG_OVERRIDES")))
 	g.Expect(adapter.Image).To(Equal("quay.io/hypershift/operator:latest"))
 	g.Expect(adapter.Command).To(Equal([]string{"/usr/bin/karpenter-operator"}))
 	g.Expect(adapter.Ports).To(BeEmpty())
@@ -398,6 +399,23 @@ func TestAddStandaloneAdapterContainer(t *testing.T) {
 	g.Expect(adapter.VolumeMounts).ToNot(ContainElement(
 		corev1.VolumeMount{Name: "provider-creds", MountPath: "/etc/provider"},
 	))
+	t.Run("When image content sources are set, it should pass registry overrides", func(t *testing.T) {
+		g := NewWithT(t)
+		deployment, err := assets.LoadDeploymentManifest(ComponentName)
+		g.Expect(err).ToNot(HaveOccurred())
+		hcp := &hyperv1.HostedControlPlane{Spec: hyperv1.HostedControlPlaneSpec{
+			ImageContentSources: []hyperv1.ImageContentSource{{
+				Source:  "quay.io/openshift-release-dev/ocp-v4.0-art-dev",
+				Mirrors: []string{"arohcpsvcdev.azurecr.io/openshift-release-dev/ocp-v4.0-art-dev"},
+			}},
+		}}
+		g.Expect(opts.addStandaloneAdapterContainer(deployment, hcp)).To(Succeed())
+		adapter := podspec.FindContainer(AdapterContainerName, deployment.Spec.Template.Spec.Containers)
+		g.Expect(adapter.Env).To(ContainElement(corev1.EnvVar{
+			Name:  "OPENSHIFT_IMG_OVERRIDES",
+			Value: "quay.io/openshift-release-dev/ocp-v4.0-art-dev=arohcpsvcdev.azurecr.io/openshift-release-dev/ocp-v4.0-art-dev",
+		}))
+	})
 }
 
 func TestAdaptStandaloneDeployment(t *testing.T) {
