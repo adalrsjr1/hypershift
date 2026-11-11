@@ -22,6 +22,7 @@ import (
 	karpenteroperatorv2 "github.com/openshift/hypershift/control-plane-operator/controllers/hostedcontrolplane/v2/karpenteroperator"
 	platformaws "github.com/openshift/hypershift/hypershift-operator/controllers/hostedcluster/internal/platform/aws"
 	"github.com/openshift/hypershift/hypershift-operator/controllers/manifests/controlplaneoperator"
+	"github.com/openshift/hypershift/hypershift-operator/controllers/sharedingress"
 	"github.com/openshift/hypershift/pkg/manifests"
 	controlplanecomponent "github.com/openshift/hypershift/support/controlplane-component"
 	"github.com/openshift/hypershift/support/k8sutil"
@@ -30,6 +31,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -87,7 +89,47 @@ func (r *HostedClusterReconciler) reconcileKarpenterOperator(cpContext controlpl
 		return fmt.Errorf("failed to reconcile karpenter-operator component: %w", err)
 	}
 
+	if err := r.reconcileKarpenterSharedIngressRBAC(cpContext, cpContext.HCP.Namespace, karpenterutil.IsKarpenterEnabled(hcluster.Spec.AutoNode)); err != nil {
+		return fmt.Errorf("failed to reconcile karpenter-operator shared-ingress RBAC: %w", err)
+	}
+
 	return nil
+}
+
+// karpenterOperatorSharedIngressRoleBindingName identifies the RoleBinding that
+// permits the adapter to read the shared-ingress router Service.
+// The controlplane-component pipeline forces manifests into the HCP namespace.
+// The ServiceAccount is in that namespace, but the Service is not. Use r.Client
+// to create this cross-namespace RoleBinding, not the scoped cpContext.Client.
+func karpenterOperatorSharedIngressRoleBindingName(hcpNamespace string) string {
+	return "karpenter-operator-" + hcpNamespace
+}
+
+func (r *HostedClusterReconciler) reconcileKarpenterSharedIngressRBAC(ctx context.Context, hcpNamespace string, enabled bool) error {
+	rb := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      karpenterOperatorSharedIngressRoleBindingName(hcpNamespace),
+			Namespace: sharedingress.RouterNamespace,
+		},
+	}
+	if !enabled {
+		_, err := k8sutil.DeleteIfNeeded(ctx, r.Client, rb)
+		return err
+	}
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, rb, func() error {
+		rb.RoleRef = rbacv1.RoleRef{
+			APIGroup: rbacv1.GroupName,
+			Kind:     "ClusterRole",
+			Name:     sharedingress.ConfigGeneratorName,
+		}
+		rb.Subjects = []rbacv1.Subject{{
+			Kind:      "ServiceAccount",
+			Name:      "karpenter-operator",
+			Namespace: hcpNamespace,
+		}}
+		return nil
+	})
+	return err
 }
 
 // resolveKarpenterFinalizer removes the karpenter finalizer from the HCP

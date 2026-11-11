@@ -10,6 +10,7 @@ import (
 	hyperv1 "github.com/openshift/hypershift/api/hypershift/v1beta1"
 	karpenterv2 "github.com/openshift/hypershift/control-plane-operator/controllers/hostedcontrolplane/v2/karpenter"
 	karpenteroperatorv2 "github.com/openshift/hypershift/control-plane-operator/controllers/hostedcontrolplane/v2/karpenteroperator"
+	"github.com/openshift/hypershift/hypershift-operator/controllers/sharedingress"
 	"github.com/openshift/hypershift/hypershift-operator/featuregate"
 	"github.com/openshift/hypershift/support/api"
 	controlplanecomponent "github.com/openshift/hypershift/support/controlplane-component"
@@ -19,6 +20,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -30,6 +32,47 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
+
+func TestReconcileKarpenterSharedIngressRBAC(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		name := "When Karpenter is enabled, it should create shared ingress access"
+		if !enabled {
+			name = "When Karpenter is disabled, it should delete shared ingress access"
+		}
+		t.Run(name, func(t *testing.T) {
+			g := NewWithT(t)
+			c := fake.NewClientBuilder().WithScheme(api.Scheme).Build()
+			r := &HostedClusterReconciler{Client: c}
+			ctx := context.Background()
+			g.Expect(r.reconcileKarpenterSharedIngressRBAC(ctx, "hcp-test", true)).To(Succeed())
+			g.Expect(r.reconcileKarpenterSharedIngressRBAC(ctx, "hcp-test", enabled)).To(Succeed())
+			rb := &rbacv1.RoleBinding{}
+			err := c.Get(ctx, crclient.ObjectKey{Namespace: sharedingress.RouterNamespace, Name: "karpenter-operator-hcp-test"}, rb)
+			if !enabled {
+				g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
+				g.Expect(r.reconcileKarpenterSharedIngressRBAC(ctx, "hcp-test", false)).To(Succeed())
+				return
+			}
+			g.Expect(err).ToNot(HaveOccurred())
+			g.Expect(rb.RoleRef).To(Equal(rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: sharedingress.ConfigGeneratorName}))
+			g.Expect(rb.Subjects).To(Equal([]rbacv1.Subject{{Kind: "ServiceAccount", Name: "karpenter-operator", Namespace: "hcp-test"}}))
+		})
+	}
+	t.Run("When the client fails, it should return the error", func(t *testing.T) {
+		g := NewWithT(t)
+		c := fake.NewClientBuilder().WithScheme(api.Scheme).WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(context.Context, crclient.WithWatch, crclient.ObjectKey, crclient.Object, ...crclient.GetOption) error {
+				return errors.New("read failed")
+			},
+		}).Build()
+		r := &HostedClusterReconciler{Client: c}
+		g.Expect(r.reconcileKarpenterSharedIngressRBAC(context.Background(), "hcp-test", true)).To(MatchError("read failed"))
+	})
+}
+
+func TestKarpenterOperatorSharedIngressRoleBindingName(t *testing.T) {
+	NewWithT(t).Expect(karpenterOperatorSharedIngressRoleBindingName("hcp-test")).To(Equal("karpenter-operator-hcp-test"))
+}
 
 var autoNode = hyperv1.AutoNode{
 	Provisioner: hyperv1.ProvisionerConfig{

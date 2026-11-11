@@ -6,6 +6,7 @@ import (
 	"os"
 
 	hypershiftclient "github.com/openshift/hypershift/client/clientset/clientset"
+	"github.com/openshift/hypershift/hypershift-operator/controllers/sharedingress"
 	"github.com/openshift/hypershift/karpenter-operator/controllers/karpenter"
 	"github.com/openshift/hypershift/karpenter-operator/controllers/karpenterignition"
 	"github.com/openshift/hypershift/karpenter-operator/controllers/nodeclass"
@@ -17,6 +18,7 @@ import (
 	awskarpenterapis "github.com/aws/karpenter-provider-aws/pkg/apis"
 	awskarpenterv1 "github.com/aws/karpenter-provider-aws/pkg/apis/v1"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
@@ -99,7 +101,17 @@ func run(ctx context.Context) error {
 	managementCluster, err := cluster.New(managementKubeconfig, func(opt *cluster.Options) {
 		opt.Cache = cache.Options{
 			DefaultNamespaces: map[string]cache.Config{namespace: {}},
-			Scheme:            scheme,
+			// Only Services need access to shared ingress. Keep all other types
+			// restricted to the adapter namespace.
+			ByObject: map[client.Object]cache.ByObject{
+				&corev1.Service{}: {
+					Namespaces: map[string]cache.Config{
+						namespace:                     {},
+						sharedingress.RouterNamespace: {},
+					},
+				},
+			},
+			Scheme: scheme,
 		}
 		opt.Scheme = scheme
 	})
