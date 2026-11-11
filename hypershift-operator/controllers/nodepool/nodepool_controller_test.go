@@ -3961,6 +3961,15 @@ kind: Config`),
 			releaseImage := fakereleaseprovider.GetReleaseImage(ctx, hc, c, releaseProvider)
 			g.Expect(releaseImage).ToNot(BeNil())
 
+			// The Karpenter adapter uses non-canonical payload images.
+			adapterImage, err := ResolveHAProxyImage(nodePool, hc, releaseImage, false)
+			g.Expect(err).ToNot(HaveOccurred())
+			expectedAdapterImage := tc.expectedImage
+			if len(tc.canonicalComponents) > 0 && !tc.useSharedIngress && strings.TrimSpace(tc.nodePoolAnnotations[hyperv1.NodePoolHAProxyImageAnnotation]) == "" {
+				expectedAdapterImage = componentImage
+			}
+			g.Expect(adapterImage).To(Equal(expectedAdapterImage))
+
 			// Call generateHAProxyRawConfig
 			cfg, err := reconciler.generateHAProxyRawConfig(ctx, nodePool, hc, releaseImage)
 			g.Expect(err).ToNot(HaveOccurred())
